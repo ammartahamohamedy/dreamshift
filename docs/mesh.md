@@ -228,7 +228,8 @@ it names, behind the same login as Dreamshift itself, never public.
     so the owner of a task sees the whole folder. Pages run in the server's sandbox (no origin of their own).
   - **A share**: a listener per share on its own port, so the page's root-relative links and redirects work and each
     share has its own origin (storage, cache). Everything goes to `/s/<id>/…` of the server with the bearer token
-    (`servePhoneShare`). Another app on the phone can reach a loopback port, so the first request is the app's one-time
+    (`servePhoneShare`; a WebSocket of the app, such as a dev server's live reload, through the phone listener's
+    `mobileUpgrade`, with the same checks). Another app on the phone can reach a loopback port, so the first request is the app's one-time
     `/__td/open/<token>?to=<path>`, which sets an HttpOnly cookie for that listener; every later request needs it, and one
     that another origin starts (Origin or Referer of another port, `Sec-Fetch-Site` not same-origin/none) is refused,
     because the cookie jar of 127.0.0.1 ignores ports. Cookies a share sets are kept in the listener per share and

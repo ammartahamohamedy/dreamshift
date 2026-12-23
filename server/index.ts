@@ -901,7 +901,7 @@ server.listen(PORT, '127.0.0.1', () => {
   startTaskTmpSweep();
   // The server's own sign-in address on its Dreamshift network's public name (signinreturn.ts), when mesh.sh set it up.
   if (isServer() && !DEMO) startSigninReturn();
-  startMobile(api, sendMedia, (req, socket, head, url, ctx) => void (keepUpgrade(ctx, socket) && browserWss.handleUpgrade(req, socket, head, (ws) => handleLiveView(ws, url, ctx))));
+  startMobile(api, sendMedia, (req, socket, head, url, ctx) => void (keepUpgrade(ctx, socket) && browserWss.handleUpgrade(req, socket, head, (ws) => handleLiveView(ws, url, ctx))), keepUpgrade);
   // WhatsApp chats (whatsapp.ts): the links saved before connect again. Off with TASKDESK_WHATSAPP=off.
   if (!DEMO && process.env.TASKDESK_WHATSAPP !== 'off') startWhatsApp(isMultiplayer() ? listPeople().map((p) => p.id) : [null]);
   // The assistant chat on every messenger (channels.ts): the other adapters connect again too.

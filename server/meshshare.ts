@@ -551,13 +551,14 @@ export function proxyShare(
   req.pipe(up);
 }
 
-/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to the shared port on loopback (LOOPBACK, e.g. Vite HMR). */
+/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to the shared port on loopback (LOOPBACK, e.g. Vite HMR).
+ *  `path`: the app's own path and query when the request names the share in its path (the phone listener's `/s/<id>/…`). */
 export function proxyShareUpgrade(
   req: http.IncomingMessage,
   socket: import('node:stream').Duplex,
   head: Buffer,
   share: MeshShare,
-  opts: { multi?: boolean } = {},
+  opts: { multi?: boolean; path?: string } = {},
 ) {
   if (share.paused) {
     socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
@@ -575,7 +576,7 @@ export function proxyShareUpgrade(
     }
   }
   const headers = forwardHeaders(req.headers, share.port, { upgrade: true, cookies: true });
-  const lines = [`${req.method || 'GET'} ${req.url || '/'} HTTP/1.1`];
+  const lines = [`${req.method || 'GET'} ${opts.path ?? (req.url || '/')} HTTP/1.1`];
   for (const [k, v] of Object.entries(headers)) {
     if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
     else lines.push(`${k}: ${v}`);

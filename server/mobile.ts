@@ -30,7 +30,7 @@ import { ICON_PREFIX, serveBuiltinIcon, serveIcon } from './connectoricons.ts';
 import { isServer } from './mode.ts';
 import { RESTART_HEADER, restartHeader } from './serverupdate.ts';
 import { meshConfig } from './mesh.ts';
-import { SHARE_PREFIX, servePhoneShare } from './meshshare.ts';
+import { SHARE_PREFIX, canAccessShare, getShare, parseSharePath, proxyShareUpgrade, servePhoneShare } from './meshshare.ts';
 import { failed, jsonCached, jsonListBy, jsonVersioned, listDelta, requestUrl } from './routes/router.ts';
 import { toWire } from './publictask.ts';
 import { closeStreamsFor, openStream, recheckStreams } from './mobilestream.ts';
@@ -1068,15 +1068,34 @@ const refuse = (socket: Duplex, status: string) => socket.end(`HTTP/1.1 ${status
  * The listener's WebSocket upgrades (exported for tests): only the server browser's live view, /browser/<profile>?ticket=…
  * Same rules as the web: the phone's bearer token (its person), in multiplayer only the person's own profile, and the
  * one-time ticket from /api/browser/ticket (checked by handleLiveView). A browser page cannot set the Authorization
- * header on a WebSocket; one with an Origin is refused anyway. Everything else (the app's /ws, terminals) stays off.
+ * header on a WebSocket; one with an Origin is refused anyway. And a shared app's own WebSocket, /s/<id>/… (below).
+ * Everything else (the app's /ws, terminals) stays off. `keep` notes the person's connection (index.ts keepUpgrade:
+ * removing them from the server ends it).
  */
-export function mobileUpgrade(liveView: LiveViewUpgrade, localCtx = mobileCtx) {
+export function mobileUpgrade(liveView: LiveViewUpgrade, localCtx = mobileCtx, keep: (ctx: Ctx, socket: Duplex) => boolean = () => true) {
   return (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     // A phone that drops while the check runs: without a listener that error ends the whole service.
     socket.on('error', () => {});
     if (!fromLoopback(req)) return void socket.destroy();
     const url = requestUrl(req);
     if (!url) return void socket.destroy();
+    // A shared app's own WebSocket (a dev server's live reload, Streamlit, a chat app): the phone's share listener
+    // (mesh/meshclient/preview.go) sends a share page's upgrades to /s/<id>/… with the bearer token, as its requests
+    // (servePhoneShare, the same checks): only for the people who may open the share, to the shared port at the app's
+    // own path, never with the bearer token (forwardHeaders).
+    const shared = parseSharePath(url.pathname);
+    if (shared) {
+      mobileCtxFor(req, localCtx)
+        .then((ctx) => {
+          if (!ctx) return refuse(socket, '401 Unauthorized');
+          const share = getShare(shared.id);
+          if (!share) return refuse(socket, '404 Not Found');
+          if (!canAccessShare(share, ctx.person, isMultiplayer())) return refuse(socket, '403 Forbidden');
+          if (keep(ctx, socket)) proxyShareUpgrade(req, socket, head, share, { multi: isMultiplayer(), path: `${shared.rest}${url.search}` });
+        })
+        .catch(() => socket.destroy());
+      return;
+    }
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts[0] !== 'browser' || parts.length !== 2 || req.headers.origin || !isServer()) return void refuse(socket, '404 Not Found');
     mobileCtxFor(req, localCtx)
@@ -1109,7 +1128,7 @@ export function phoneListenerWanted(env: NodeJS.ProcessEnv = process.env): boole
   return !env.TASKDESK_PORT || Number(env.TASKDESK_PORT) === 5270;
 }
 
-export function startMobile(api: ApiHandler, media: Handler, liveView?: LiveViewUpgrade) {
+export function startMobile(api: ApiHandler, media: Handler, liveView?: LiveViewUpgrade, keep?: (ctx: Ctx, socket: Duplex) => boolean) {
   if (!phoneListenerWanted()) {
     if (process.env.TASKDESK_MOBILE !== '0') console.log(`No phone listener: a second instance (TASKDESK_PORT=${process.env.TASKDESK_PORT}); set TASKDESK_MOBILE_PORT for one`);
     return;
@@ -1122,7 +1141,7 @@ export function startMobile(api: ApiHandler, media: Handler, liveView?: LiveView
   if (isMultiplayer()) ensureMobileTokens();
   else mobileToken();
   const loop = http.createServer(mobileHandler(api, media));
-  if (liveView) loop.on('upgrade', mobileUpgrade(liveView));
+  if (liveView) loop.on('upgrade', mobileUpgrade(liveView, mobileCtx, keep));
   loop.on('error', (err) => {
     console.error(`Mobile listener on 127.0.0.1:${MOBILE_PORT} failed: ${err.message}`);
     bound = false;
