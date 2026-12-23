@@ -840,6 +840,44 @@ test('one computer under two names', () => {
   assert.equal(mc.sameComputer({ name: 'janes-macbook-pro' }, { name: 'janes-macbook-air' }), false);
   // The network writes a dotted host name with dashes.
   assert.equal(mc.sameComputer({ name: 'x', hostName: 'Janes-MacBook-Pro.example.box' }, { name: 'janes-macbook-pro-example-box' }), true);
+  // A number that is part of the name is no "-2": two laptops of one model line, two numbered minis.
+  assert.equal(mc.sameComputer({ name: 'alice-latitude-5420', hostName: 'alice-Latitude-5420' }, { name: 'alice-latitude-7420', hostName: 'alice-Latitude-7420' }), false);
+  assert.equal(mc.sameComputer({ name: 'mini-1' }, { name: 'mini-2' }), false);
+  assert.equal(mc.sameComputer({ name: 'lab-1' }, { name: 'lab-1-2', hostName: 'lab-1' }), true);
+});
+
+test('a second computer whose name only differs in its number does not take over as the default', async () => {
+  mc.setOwnJoinForTest(async (p, id) => p === 'ann' && (id === 'lat1' || id === 'lat2'));
+  mc.setPairingAskedForTest(() => {});
+  devices['100.64.0.231'] = { node: { id: 'lat1', name: 'ann-latitude-5420' }, os: 'linux', login: 'ann@taskdesk.invalid' };
+  devices['100.64.0.232'] = { node: { id: 'lat2', name: 'ann-latitude-7420' }, os: 'linux', login: 'ann@taskdesk.invalid' };
+  const connect = async (ip: string, host: string) => {
+    agent.stopMacAgent();
+    await until('agent stopped', () => agent.macAgentStatus().state === 'off');
+    from = ip;
+    process.env.TASKDESK_MAC_NAME = host;
+    agent.startMacAgent();
+  };
+  agent.stopMacAgent();
+  mc.unpair('ann');
+  try {
+    await connect('100.64.0.231', 'ann-Latitude-5420');
+    await until('first laptop paired', () => mc.macConnected('ann', 'lat1'));
+    mc.setPrimaryMac('ann', 'lat1');
+    // The first laptop is away; the other one joins with the person's own code.
+    await connect('100.64.0.232', 'ann-Latitude-7420');
+    await until('second laptop paired', () => mc.macConnected('ann', 'lat2'));
+    assert.equal(mc.macStatus('ann').primaryId, 'lat1', 'the default stays the computer the person picked');
+  } finally {
+    agent.stopMacAgent();
+    mc.unpair('ann');
+    mc.setOwnJoinForTest(null);
+    mc.setPairingAskedForTest(null);
+    delete process.env.TASKDESK_MAC_NAME;
+    delete devices['100.64.0.231'];
+    delete devices['100.64.0.232'];
+    from = '100.64.0.201';
+  }
 });
 
 test('renameMac: custom name shows ahead of reported label and survives reconnect', async () => {

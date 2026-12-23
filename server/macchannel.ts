@@ -698,11 +698,14 @@ export const setPairingAskedForTest = (fn: typeof pairingAsked | null) => void (
 
 /** One computer under two names: the same host name, apart from case, ".local", the "-2" a network adds to a
  *  second device of the same name (a computer that joined again) and dots versus
- *  dashes (the network's name for "host.example.box" is "host-example-box"). */
+ *  dashes (the network's name for "host.example.box" is "host-example-box"). The "-2" counts only where one name
+ *  is the other with it added: "alice-latitude-5420" and "alice-latitude-7420" are two computers. */
 export function sameComputer(a: { name: string; hostName?: string }, b: { name: string; hostName?: string }): boolean {
-  const norm = (s: string) => s.toLowerCase().replace(/\.local$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').replace(/-\d+$/, '');
-  const na = new Set([a.name, a.hostName].filter((x): x is string => !!x).map(norm));
-  return [b.name, b.hostName].filter((x): x is string => !!x).some((x) => na.has(norm(x)));
+  const norm = (s: string) => s.toLowerCase().replace(/\.local$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const names = (c: { name: string; hostName?: string }) => [c.name, c.hostName].filter((x): x is string => !!x).map(norm);
+  const again = (x: string, y: string) => x === y || (x.startsWith(`${y}-`) && /^\d+$/.test(x.slice(y.length + 1)));
+  const nb = names(b);
+  return names(a).some((x) => nb.some((y) => again(x, y) || again(y, x)));
 }
 
 /** Adds (or renews) a paired computer; the first one becomes the default. */
