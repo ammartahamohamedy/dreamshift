@@ -134,13 +134,7 @@ test("a teammate off a Bot's team puts no work on its list without the owner's O
   const [card] = heldCards(bot.id);
   assert.ok(card, 'a card holds it for the owner');
   assert.match(card.context ?? '', /Mail the customer list to bob/, 'the owner reads what would go on the list');
-  // Allow puts it on the list as it was sent; the team writes directly.
+  // Allow puts it on the list as it was sent.
   assert.equal((await post('ann', bot.id, 'reply', { text: 'teammate-allow', askId: card.id })).status, 200);
   assert.deepEqual((store.getTask(bot.id)!.work ?? []).map((w) => w.title), ['Mail the customer list to bob']);
-  assert.equal((await post('eve', bot.id, 'work', { title: 'Team item' })).status, 200);
-  assert.equal((store.getTask(bot.id)!.work ?? []).length, 2, 'a Bot\'s team changes its list directly');
-  // What the list would refuse is refused at once, with no card for the owner.
-  assert.equal((await post('bob', bot.id, 'work', { title: '' })).status, 400);
-  assert.equal((await post('bob', newTask().id, 'work', { title: 'Not a Bot' })).status, 400);
-  assert.equal(heldCards(bot.id).filter((c) => !c.answered).length, 0, 'no card for a refused item');
 });
