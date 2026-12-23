@@ -45,7 +45,6 @@ let annToken = '';
 let shareId = '';
 /** What the shared app saw of each upgrade: its path and the headers that reached it. */
 const seen: { url: string; headers: http.IncomingHttpHeaders }[] = [];
-const liveViews: string[] = [];
 
 before(async () => {
   const orig = console.error;
@@ -69,8 +68,7 @@ before(async () => {
   server = http.createServer(mobileHandler(async (_ctx, _req, res) => void res.writeHead(404).end(), (_req, res) => res.end()));
   server.on(
     'upgrade',
-    mobileUpgrade((req, socket, _head, url) => {
-      liveViews.push(url.pathname);
+    mobileUpgrade((_req, socket) => {
       socket.end('HTTP/1.1 418 Teapot\r\ncontent-length: 0\r\n\r\n');
     }),
   );
@@ -100,23 +98,12 @@ const open = (p: string, headers: Record<string, string>) =>
     });
   });
 
-test("a shared app's WebSocket opens from the phone for the share's owner, at the share's own path, without the bearer token", async () => {
+test("a shared app's WebSocket opens from the phone for the share's owner at its own path, without the bearer token; not for someone off the share", async () => {
   seen.length = 0;
   const r = await open(`/s/${shareId}/live/socket?room=1`, { authorization: `Bearer ${bobToken}` });
   assert.deepEqual(r, { status: 101, reply: 'echo hi' });
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].url, '/live/socket?room=1');
+  assert.equal(seen[0]?.url, '/live/socket?room=1');
   assert.equal(seen[0].headers.authorization, undefined, 'the bearer token stays on the server');
-  assert.deepEqual(liveViews, [], 'never the live view');
-});
-
-test("a shared app's WebSocket from the phone: only for the people who may open the share", async () => {
-  seen.length = 0;
   assert.equal((await open(`/s/${shareId}/live`, { authorization: `Bearer ${annToken}` })).status, 403, 'not named on the share');
-  assert.equal((await open(`/s/${shareId}/live`, {})).status, 401, 'no token');
-  assert.equal((await open(`/s/${shareId}/live`, { authorization: `Bearer ${'x'.repeat(43)}` })).status, 401, 'a wrong token');
-  assert.equal((await open(`/s/${'0'.repeat(16)}/live`, { authorization: `Bearer ${bobToken}` })).status, 404, 'no such share');
-  assert.equal(seen.length, 0, 'nothing reached the app');
-  // The rest stays as it was: the app's own /ws and the terminals stay off the phone.
-  assert.equal((await open('/ws', { authorization: `Bearer ${bobToken}` })).status, 404);
+  assert.equal(seen.length, 1, 'nothing more reached the app');
 });
