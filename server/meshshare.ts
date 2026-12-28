@@ -13,7 +13,9 @@ import { relayStatus } from './relaystatus.ts';
 import net from 'node:net';
 import path from 'node:path';
 import { personHome } from './authz.ts';
-import { getPerson } from './people.ts';
+import type { Ctx } from './ctx.ts';
+import { getPerson, isMultiplayer } from './people.ts';
+import { keepUpgrade } from './personsockets.ts';
 import { DATA_DIR } from './store.ts';
 import { setAside } from './setaside.ts';
 import { LINK_SCHEME, canonicalLink } from '../web/deeplink.ts';
@@ -599,13 +601,14 @@ export function proxyShare(
   req.pipe(up);
 }
 
-/** Proxies a WebSocket upgrade on a per-share origin (`<id>.share.*`) to the shared port on loopback (LOOPBACK, e.g. Vite HMR). */
+/** Proxies a share's WebSocket upgrade (`upgradeShare`) to the shared port on loopback (LOOPBACK, e.g. Vite HMR), at
+ *  `opts.path` (the app's own path and query; default the request's). */
 export function proxyShareUpgrade(
   req: http.IncomingMessage,
   socket: import('node:stream').Duplex,
   head: Buffer,
   share: MeshShare,
-  opts: { multi?: boolean; person?: string | null } = {},
+  opts: { multi?: boolean; person?: string | null; path?: string } = {},
 ) {
   if (share.paused) {
     socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
@@ -623,7 +626,7 @@ export function proxyShareUpgrade(
     }
   }
   const headers = forwardHeaders(req.headers, share.port, { upgrade: true, cookies: true });
-  const lines = [`${req.method || 'GET'} ${req.url || '/'} HTTP/1.1`];
+  const lines = [`${req.method || 'GET'} ${opts.path ?? (req.url || '/')} HTTP/1.1`];
   for (const [k, v] of Object.entries(headers)) {
     if (Array.isArray(v)) for (const item of v) lines.push(`${k}: ${item}`);
     else lines.push(`${k}: ${v}`);
@@ -667,4 +670,25 @@ export function servePhoneShare(req: http.IncomingMessage, res: http.ServerRespo
     return;
   }
   proxyShare(req, res, share, parsed.rest, url.search, { prefix: false, multi, person });
+}
+
+/**
+ * A share's WebSocket upgrade (a dev server's live reload, Streamlit, a chat app), from the share's own origin
+ * (`<id>.share.*`, index.ts `upgradeAs`) or from the phone listener's `/s/<id>/…` (mobile.ts `mobileUpgrade`), with the
+ * checks of the share's pages: the person still on the server (`keepUpgrade`, which also ends the socket once they are
+ * removed), the share (else 404), `canAccessShare` (else 403). It goes to the shared port at `target`, the app's own
+ * path and query.
+ */
+export function upgradeShare(req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer, ctx: Ctx, id: string, target: string) {
+  if (!keepUpgrade(ctx, socket)) return;
+  const share = getShare(id);
+  if (!share) {
+    socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+    return;
+  }
+  if (!canAccessShare(share, ctx.person, isMultiplayer())) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
+    return;
+  }
+  proxyShareUpgrade(req, socket, head, share, { multi: isMultiplayer(), person: ctx.person, path: target });
 }

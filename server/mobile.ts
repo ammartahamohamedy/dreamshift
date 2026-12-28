@@ -30,7 +30,7 @@ import { ICON_PREFIX, serveBuiltinIcon, serveIcon } from './connectoricons.ts';
 import { isServer } from './mode.ts';
 import { RESTART_HEADER, restartHeader } from './serverupdate.ts';
 import { meshConfig } from './mesh.ts';
-import { SHARE_PREFIX, servePhoneShare } from './meshshare.ts';
+import { SHARE_PREFIX, parseSharePath, servePhoneShare, upgradeShare } from './meshshare.ts';
 import { failed, jsonCached, jsonListBy, jsonVersioned, listDelta, readCapped, requestUrl } from './routes/router.ts';
 import { toWire } from './publictask.ts';
 import { closeStreamsFor, openStream, recheckStreams } from './mobilestream.ts';
@@ -1077,10 +1077,12 @@ export type LiveViewUpgrade = (req: http.IncomingMessage, socket: Duplex, head: 
 const refuse = (socket: Duplex, status: string) => socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
 
 /**
- * The listener's WebSocket upgrades (exported for tests): only the server browser's live view, /browser/<profile>?ticket=…
+ * The listener's WebSocket upgrades (exported for tests): the server browser's live view, /browser/<profile>?ticket=…
  * Same rules as the web: the phone's bearer token (its person), in multiplayer only the person's own profile, and the
  * one-time ticket from /api/browser/ticket (checked by handleLiveView). A browser page cannot set the Authorization
- * header on a WebSocket; one with an Origin is refused anyway. Everything else (the app's /ws, terminals) stays off.
+ * header on a WebSocket; one with an Origin is refused anyway. And a shared app's own WebSocket, /s/<id>/…, which the
+ * phone's share listener (mesh/meshclient/preview.go) sends here with the bearer token as it does the share's pages
+ * (meshshare.ts upgradeShare). Everything else (the app's /ws, terminals) stays off.
  */
 export function mobileUpgrade(liveView: LiveViewUpgrade, localCtx = mobileCtx) {
   return (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -1090,10 +1092,12 @@ export function mobileUpgrade(liveView: LiveViewUpgrade, localCtx = mobileCtx) {
     const url = requestUrl(req);
     if (!url) return void socket.destroy();
     const parts = url.pathname.split('/').filter(Boolean);
-    if (parts[0] !== 'browser' || parts.length !== 2 || req.headers.origin || !isServer()) return void refuse(socket, '404 Not Found');
+    const shared = parseSharePath(url.pathname);
+    if (!shared && (parts[0] !== 'browser' || parts.length !== 2 || req.headers.origin || !isServer())) return void refuse(socket, '404 Not Found');
     mobileCtxFor(req, localCtx)
       .then((ctx) => {
         if (!ctx) return refuse(socket, '401 Unauthorized');
+        if (shared) return upgradeShare(req, socket, head, ctx, shared.id, `${shared.rest}${url.search}`);
         let profile = '';
         try {
           profile = decodeURIComponent(parts[1]);

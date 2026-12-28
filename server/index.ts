@@ -68,7 +68,8 @@ import { getPerson, isMultiplayer, listPeople, onPersonRemoved, personByLogin } 
 import { asPerson } from './settings.ts';
 import { MCP_TOKEN_HEADER, can, canAttachTerminal, isAdmin, mcpAllowed, visibleTo } from './authz.ts';
 import { isLocalBrowserPath, localBrowserAccess, serveLocalBrowser } from './localbrowser.ts';
-import { SHARE_HEADER, SHARE_PREFIX, canAccessShare, endShareConnections, getShare, parseSharePath, shareIdOf, proxyShare, proxyShareUpgrade, sendShareNotFound, shareOriginUrl } from './meshshare.ts';
+import { SHARE_HEADER, SHARE_PREFIX, canAccessShare, endShareConnections, getShare, parseSharePath, shareIdOf, proxyShare, sendShareNotFound, shareOriginUrl, upgradeShare } from './meshshare.ts';
+import { keepUpgrade } from './personsockets.ts';
 import { DEMO, DIST, Router, allowedHost, allowedOrigin, failed, json, markSocketConn, meshName, readBody, requestHost, requestUrl, viaSocket } from './routes/router.ts';
 import { serveMedia, sendMedia } from './routes/media.ts';
 import { MAIL_IMG, serveMailImage } from './mailimg.ts';
@@ -564,36 +565,12 @@ const clients = new Map<import('ws').WebSocket, Ctx>();
 // A person removed from the server (Settings › Team): their open windows get no more live messages.
 onPersonRemoved((id) => {
   for (const [c, ctx] of clients) if (ctx.person === id) c.close(4003, 'removed');
-  // Every other connection they opened before (terminals, the browser live view, the computer's channel, the Chrome
-  // bridge, shared dev servers) ends too, and so do the terminals that run as them: a check at the upgrade alone
-  // would leave them open.
-  for (const s of personSockets.get(id) ?? []) s.destroy();
-  personSockets.delete(id);
-  // Their open streams through shared app links (a plain HTTP response, not an upgrade) end as well.
+  // Every other connection they opened before ends too (personsockets.ts keepUpgrade), and so do the terminals that
+  // run as them. Their open streams through shared app links (a plain HTTP response, not an upgrade) end as well.
   endShareConnections({ person: id });
   killPersonTerminals(id);
   dropInvited(id);
 });
-/** Each person's upgraded connections, so that removing them from the server ends them all (onPersonRemoved). */
-const personSockets = new Map<string, Set<import('node:stream').Duplex>>();
-/** Notes an upgrade of a person's connection; false (and the socket refused) when they are no longer on the server,
- *  e.g. removed while the connection was still opening. */
-function keepUpgrade(ctx: Ctx, socket: import('node:stream').Duplex): boolean {
-  const id = ctx.person;
-  if (!id) return true;
-  if (isMultiplayer() && !getPerson(id)) {
-    socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
-    return false;
-  }
-  let set = personSockets.get(id);
-  if (!set) personSockets.set(id, (set = new Set()));
-  set.add(socket);
-  socket.once('close', () => {
-    set.delete(socket);
-    if (!set.size && personSockets.get(id) === set) personSockets.delete(id);
-  });
-  return true;
-}
 // A person added in Settings › Team: root's status says done, so people.json has them: read it again now, without a
 // restart (invites.ts). Only on a shared server.
 if (isMultiplayer()) watchAddStatus();
@@ -704,22 +681,10 @@ const onUpgrade = (req: http.IncomingMessage, socket: import('node:stream').Dupl
 };
 
 function upgradeAs(ctx: Ctx, req: http.IncomingMessage, socket: import('node:stream').Duplex, head: Buffer, url: URL) {
-  if (!keepUpgrade(ctx, socket)) return;
   // Per-share origin WebSocket upgrades (`<id>.share.*`): route strictly to the shared port, never Dreamshift's `/ws`.
   const shareHostId = shareIdOf(requestHost(req), req.headers[SHARE_HEADER], meshName());
-  if (shareHostId) {
-    const share = getShare(shareHostId);
-    if (!share) {
-      socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
-      return;
-    }
-    if (!canAccessShare(share, ctx.person, isMultiplayer())) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n');
-      return;
-    }
-    proxyShareUpgrade(req, socket, head, share, { multi: isMultiplayer(), person: ctx.person });
-    return;
-  }
+  if (shareHostId) return upgradeShare(req, socket, head, ctx, shareHostId, req.url || '/');
+  if (!keepUpgrade(ctx, socket)) return;
   const origin = req.headers.origin ?? '';
   // The person's Chrome extension connects here (server mode, through the desktop app's relay on the Dreamshift network; chromebridge.ts).
   // Checked before allowedOrigin because Chrome extensions send Origin: chrome-extension://<id>.
